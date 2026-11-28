@@ -1,0 +1,11 @@
+# 视频收藏早报 · 运行依赖
+# 安装：python -m pip install -r requirements.txt（务必与运行脚本使用同一解释器）
+playwright>=1.40
+httpx>=0.27
+faster-whisper>=1.0
+modelscope>=1.15
+# 内置 ffmpeg 可执行文件：无需手动安装系统 FFmpeg，也不要求它在 PATH
+imageio-ffmpeg>=0.6
+# faster-whisper 的隐式依赖。16+ 在 CPython 3.13 无标准 wheel，会触发源码编译失败；
+# 13~15 同时提供 cp312 / cp313 win_amd64 wheel，跨 Python 版本可解析。
+av>=13,<16

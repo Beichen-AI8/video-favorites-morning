@@ -1,0 +1,22 @@
+{
+  "_comment": "本机配置样例。留空则由 paths.py 自动探测浏览器与平台默认路径；cdp_port / profile_dir 一般无需填写。只有显式 --import-login 时 chrome_src 才用于导入登录态。",
+  "browser_kind": "",
+  "cdp_port": "",
+  "profile_dir": "",
+  "chrome_src": "",
+  "chrome_exe": "",
+  "model_cache_dir": "",
+  "ffmpeg": "",
+  "report_dir": "",
+  "output_dir": "",
+  "download": {
+    "timeout": 90,
+    "max_retry": 3
+  },
+  "filter": {
+    "rules": { "min_digg": 0, "min_comment": 0, "min_share": 0 },
+    "process_count": 1,
+    "candidates": []
+  },
+  "subtitle": { "method": "api_first" }
+}
