@@ -19,14 +19,24 @@ SKILL_DIR = Path(__file__).resolve().parent
 IS_WIN = sys.platform.startswith("win")
 
 
+CONFIG_ERROR = None
+
+
 def _load_cfg() -> dict:
+    """v1.4.0 A4：损坏配置绝不能静默退回「闸门关闭」。
+
+    文件不存在 → {}（正常默认）；文件存在但不可解析 → 返回带
+    __config_error__ 的哨兵，并置 CONFIG_ERROR，供 review_gate 强制 fail-closed。
+    """
+    global CONFIG_ERROR
+    import safe_state
     p = SKILL_DIR / "config.json"
-    if p.exists():
-        try:
-            return json.loads(p.read_text(encoding="utf-8")) or {}
-        except Exception:
-            return {}
-    return {}
+    try:
+        data = safe_state.load_state(p, label="config.json", expected=dict)
+    except safe_state.StateCorruptError as exc:
+        CONFIG_ERROR = exc
+        return {"__config_error__": exc.reason, "repair": exc.hint}
+    return data or {}
 
 
 CFG = _load_cfg()

@@ -23,6 +23,7 @@
 import sys
 import re
 import json
+import hashlib
 import asyncio
 import importlib.util
 from pathlib import Path
@@ -32,6 +33,7 @@ from datetime import datetime
 from playwright.sync_api import sync_playwright
 
 import paths
+import ledger
 
 SKILL_DIR = Path(__file__).resolve().parent
 FETCH_SCRIPT = SKILL_DIR / "douyin_fetch.py"
@@ -138,9 +140,14 @@ def capture_via_cdp(target_url: str, video_id: str, save_raw: bool):
         page.close()  # 只关自己开的标签页，不动用户的浏览器
 
     if save_raw and captured.get("items"):
-        raw_path = SKILL_DIR / f"{video_id}_raw.json"
-        raw_path.write_text(json.dumps(captured["items"][0], ensure_ascii=False, indent=2),
-                            encoding="utf-8")
+        # v1.3.1 N8：短链进来时 video_id 还是空串，直接拼会生成 `_raw.json`。
+        # 先用目标 URL 的短哈希做临时名，main 解析出真实 id 后规范化重命名。
+        raw_key = video_id or ("url-" + hashlib.sha256(
+            target_url.encode("utf-8")).hexdigest()[:12])
+        raw_path = SKILL_DIR / f"{raw_key}_raw.json"
+        # v1.2.0 V6：原子写，避免中断留下半截 JSON
+        ledger.atomic_write_text(
+            raw_path, json.dumps(captured["items"][0], ensure_ascii=False, indent=2))
         print(f"  [raw] 已保存 {raw_path}")
 
     if captured.get("items"):
@@ -210,6 +217,16 @@ def main():
     # 短链/图文场景 video_id 为空，从响应补全（后续落盘与 raw 命名依赖）
     if not video_id:
         video_id = str(info.get("aweme_id") or "")
+    # v1.3.1 N8：短链 --save-raw 的临时文件改回规范名，避免留下 url-* 垃圾
+    if save_raw and video_id:
+        tmp_key = "url-" + hashlib.sha256(
+            target_url.encode("utf-8")).hexdigest()[:12]
+        tmp_raw = SKILL_DIR / f"{tmp_key}_raw.json"
+        if tmp_raw.exists():
+            try:
+                tmp_raw.replace(SKILL_DIR / f"{video_id}_raw.json")
+            except OSError:
+                pass
     print(f"      作者: {info.get('author')} | 时长: {info.get('duration')}s | "
           f"字幕轨: {len(info.get('subtitle_infos') or [])}")
 
@@ -246,20 +263,31 @@ def main():
                     print("      [warn] 视频下载失败，跳过 ASR")
 
     # 兜底：上述均未产出，再退回 desc（极少见）
+    # v1.1.1：这是"伪成功"——视频在但没拿到真逐字稿，标记为降级，避免出报侧误用。
+    # 注意与上方"图文笔记 method=text"区分：图文笔记本就无视频轨，desc 是合法底稿。
     if not transcript:
         desc = (info.get("desc") or "").strip()
         if desc:
-            print("      兜底：取 desc 作为口播底稿")
+            print("      兜底：取 desc 作为口播底稿（降级：非真实逐字稿）")
             transcript = desc
-            method = "text"
+            method = "desc_fallback"
+
+    degraded = (method == "desc_fallback")
+    # v1.2.0 V9：低置信不再只覆盖 ASR。API 字幕过短、desc 兜底过短同样可疑，
+    # 统一标记"待听核"；图文笔记 method=text 的 desc 是合法底稿，单独豁免。
+    # 不篡改内容本身，只提示出报侧按"内容不足"处理。
+    low_confidence = (method != "text"
+                      and 0 < len((transcript or "").strip()) < 20)
 
     print("[5/5] 落盘...")
     outdir.mkdir(parents=True, exist_ok=True)
     txt_path = outdir / f"{video_id}.txt"
     meta_path = outdir / f"{video_id}.meta.json"
 
-    txt_path.write_text(transcript or "", encoding="utf-8")
-    meta_path.write_text(json.dumps({
+    # v1.4.1 A5：无逐字稿时不再落空 txt。旧版先写空 txt 再 exit 1，
+    # 出报侧只判 exists() 就把空文件当"已提取，字数 0"。现在只写失败 meta，
+    # txt 若存在（旧版残留）则清掉；出报侧同时用内容判定兜底。
+    meta_data = {
         "video_id": video_id,
         "url": target_url,
         "author": info.get("author", ""),
@@ -270,8 +298,25 @@ def main():
         "subtitle_tracks": len(info.get("subtitle_infos") or []),
         "transcript_chars": len(transcript or ""),
         "method": method,
+        "degraded": degraded,  # desc 兜底为 true，非真实逐字稿
+        "low_confidence": low_confidence,  # v1.2.0：任意来源短稿均标记
+        "transcript_status": "ok" if transcript else "failed",  # v1.4.1 A5
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
-    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    }
+    # v1.2.0 V6：txt + meta 作为一批原子写（先写齐临时文件再替换），
+    # 进程被打断时不会出现「有 txt 无 meta」或半截 JSON。
+    if transcript:
+        ledger.atomic_write_many([
+            (txt_path, transcript),
+            (meta_path, json.dumps(meta_data, ensure_ascii=False, indent=2)),
+        ])
+    else:
+        try:
+            txt_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        ledger.atomic_write_text(
+            meta_path, json.dumps(meta_data, ensure_ascii=False, indent=2))
 
     print(json.dumps({
         "ok": bool(transcript),
@@ -282,6 +327,9 @@ def main():
         "transcript_chars": len(transcript or ""),
         "transcript_path": str(txt_path),
         "meta_path": str(meta_path),
+        "method": method,       # v1.1.1：api_subtitle / asr / text / desc_fallback
+        "degraded": degraded,   # v1.1.1：true 时出报侧必须按"待听核"处理，不当真逐字稿
+        "low_confidence": low_confidence,  # v1.2.0：任意来源<20字（图文 text 除外）
         "preview": (transcript or "")[:300],
     }, ensure_ascii=False, indent=2))
 

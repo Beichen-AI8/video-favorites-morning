@@ -14,9 +14,19 @@
     "max_retry": 3
   },
   "filter": {
-    "rules": { "min_digg": 0, "min_comment": 0, "min_share": 0 },
+    "rules": {
+      "enabled": false,
+      "min_digg": 0,
+      "min_comment": 0,
+      "min_share": 0,
+      "_comment": "v1.5.0: enabled=true 后在 run_daily 提取前按互动量过滤；判定为 赞>=min_digg 且 (评>=min_comment 或 转>=min_share)。先跑 python filter_rules.py --dry-run --min-digg N --min-comment N --min-share N 预览会过滤哪几条"
+    },
     "process_count": 1,
     "candidates": []
   },
-  "subtitle": { "method": "api_first" }
+  "subtitle": { "method": "api_first" },
+  "review": {
+    "required": false,
+    "_comment": "true=同步与出报都必须先走 review.py scan/approve/promote；默认 false 保持全自动"
+  }
 }

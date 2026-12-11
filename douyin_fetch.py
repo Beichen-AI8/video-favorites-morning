@@ -315,8 +315,67 @@ async def get_video_info_via_script(video_id: str, config: dict) -> dict:
 # ============================================================
 
 
+def is_media_content_type(content_type: str) -> bool:
+    """严格媒体类型判定（v1.1.1 语义，v1.2.0 保留不变供回归与调用方使用）。
+
+    返回 True 仅表示 CT 明确声明为 ``video/*`` 或 ``audio/*``。
+    v1.2.0 起下载校验不再以本函数作为唯一门禁——改为 ``is_rejected_content_type``
+    黑名单 + 落盘后文本探测，因为 CDN 还会用 ``application/octet-stream`` 等
+    二进制类型返回真实媒体（实测漏洞 V5）。
+    """
+    ct = (content_type or "").split(";", 1)[0].strip().lower()
+    return ct.startswith("video/") or ct.startswith("audio/")
+
+
+def is_rejected_content_type(content_type: str) -> bool:
+    """v1.2.0 V5：只显式拦截「确定是错误页 / 非媒体」的类型。
+
+    ``application/octet-stream`` / ``binary/octet-stream`` / ``application/binary``
+    以及空 CT 都是 CDN 返回二进制媒体时的常见形态，必须放行并按内容探测；
+    ``text/*``、``application/json``、``*+json``、``*+xml``、`image/*`、
+    ``multipart/*`` 等则确定不是视频/音频流，保留拦截。
+    """
+    ct = (content_type or "").split(";", 1)[0].strip().lower()
+    if not ct:
+        return False  # 无 CT：交给落盘后的内容探测裁决
+    if ct.startswith(("text/", "image/", "multipart/")):
+        return True
+    if ct.startswith("video/") or ct.startswith("audio/"):
+        return False
+    return ct in {
+        "application/json", "application/xml", "application/javascript",
+        "application/x-www-form-urlencoded",
+    } or ct.endswith("+json") or ct.endswith("+xml") or ct.endswith("html")
+
+
+def looks_like_text_payload(head: bytes) -> bool:
+    """v1.2.0 V5：落盘后探测「披着二进制 CT 的错误页」。
+
+    只对 CT 非严格媒体（非 video/* / audio/*）的响应调用。媒体容器头几乎
+    必含 NUL 字节；HTML / JSON / XML 错误页则以可打印 ASCII 开头。
+    """
+    sample = head[:512]
+    if not sample:
+        return True
+    stripped = sample.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if stripped[:1] in (b"<", b"{", b"["):
+        return True
+    if b"\x00" in sample:
+        return False
+    try:
+        text = sample.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    printable = sum(1 for ch in text if ch.isprintable() or ch in "\r\n\t")
+    return printable / max(1, len(text)) > 0.9
+
+
 async def download_video(video_url: str, out_file: str, config: dict) -> bool:
-    """下载视频文件到指定路径（含失败重试，容错 CDN 瞬时抖动）"""
+    """下载媒体文件到指定路径（含失败重试，容错 CDN 瞬时抖动）。
+
+    v1.2.0 V5：黑名单拦截确定非媒体的 CT；``application/octet-stream`` 等
+    二进制流放行并在落盘后做文本探测，避免再次误杀真实媒体。
+    """
     import httpx
 
     timeout = config.get("download", {}).get("timeout", 90)
@@ -333,9 +392,10 @@ async def download_video(video_url: str, out_file: str, config: dict) -> bool:
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.get(video_url, headers=headers, follow_redirects=True)
-                # 显式校验：CDN 偶发返回非视频内容（如 403 页面）需判失败重试
+                # v1.2.0 V5：只拦截确定非媒体的 CT。application/octet-stream
+                # 等二进制类型可能是真实视频/音频，放行后按落盘内容探测。
                 ct = resp.headers.get("content-type", "")
-                if resp.status_code != 200 or "video" not in ct:
+                if resp.status_code != 200 or is_rejected_content_type(ct):
                     raise RuntimeError(
                         f"bad response status={resp.status_code} ct={ct}")
                 total = int(resp.headers.get("content-length", 0))
@@ -354,6 +414,14 @@ async def download_video(video_url: str, out_file: str, config: dict) -> bool:
             size = os.path.getsize(out_file)
             if size < 1024:  # 过小视为下载了错误页，重试
                 raise RuntimeError(f"file too small ({size}B)")
+            # 非严格媒体 CT：读文件头探测错误页。媒体容器头含 NUL，HTML/JSON
+            # 错误页是可打印文本；严格 video/* / audio/* 则信任 CT 不再探测。
+            if not is_media_content_type(ct):
+                with open(out_file, "rb") as fh:
+                    head = fh.read(512)
+                if looks_like_text_payload(head):
+                    raise RuntimeError(
+                        f"非媒体响应（ct={ct}，内容疑似 HTML/JSON 错误页）")
             print(f"  下载完成: {size / 1024 / 1024:.1f}MB → {out_file}")
             return True
 

@@ -9,7 +9,7 @@ description: >
   技能包」——收到这类意图时可参照「首次运行引导」给出配置到可用状态的完整流程；是否授权后续配置由用户决定。
 description_zh: 收藏存了不看、想用找不着、素材进不了知识库？本技能每日自动增量同步你的抖音收藏，字幕优先、无字幕用本地 faster-whisper 转写，数据不出本机。从视频中提炼含一句话速览、核心看点、可借鉴角度与选题钩子的解析式早报，写入 Obsidian知识库。把收藏夹变成可检索、可引用、能直接开工的选题素材库。
 description_en: Favorites sit unread, are hard to reuse, and never reach your knowledge base. This skill auto-syncs your newly saved Douyin favorites each day, prefers platform captions and falls back to local faster-whisper transcription so nothing leaves your machine. It distills each video into an analytical morning brief with a one-line overview, key takeaways, reusable angles and topic hooks, written into your Obsidian vault. Turn your favorites into a searchable, citable topic bank you can act on.
-version: 1.0.0
+version: 1.5.0
 author: 北辰
 display_name: 视频收藏早报
 display_name_en: Video Favorites Morning Brief
@@ -30,6 +30,14 @@ tags: [抖音, 收藏同步, 自动化, 视频转写, Obsidian, 自媒体, 选�
 2. **增量拉取**：只取「上次同步之后新增」的收藏，不重复处理历史。
 3. **下载 + 转写**：视频优先取 API 字幕，无字幕则下载视频走本地 faster-whisper ASR。
 4. **解析式早报**：AI 按模板把每条收藏重排成「速览表 + 四段解析卡（一句话速览/核心看点/可借鉴角度/选题钩子）+ 边界提示 + 双链」，写入 Obsidian Vault 的参考资料区。
+5. **v1.1.0 可靠性底座**：SQLite 内容防重账本（SHA-256）、默认 dry-run、昵称/互动数漂移自动更新、文案冲突 fail-closed；可选的 `scan → review → promote` 人工闸门，批准文件绑定 review 哈希，review 一被改动批准即作废。
+6. **v1.1.1 媒体兼容与降级标记**：下载响应接受 `video/*` 与 `audio/*`（抖音对部分收藏视频返回纯音频流 `audio/mpeg`，旧版误判为错误页而放弃）；视频在但只拿到 desc 兜底时，`method=desc_fallback`、`degraded=true`，出报侧必须按「待听核」处理，不得当真逐字稿。
+7. **v1.1.2 可靠性加固（两个 P0）**：① `ledger.migrate` 真正写入冲突时持久化的 `pending_hash/pending_desc`，作者改稿迁移后不再反复判冲突卡死；旧账本缺待迁移数据时 fail-closed 并给出重抓指引。② `fetch_favorites --apply` 在本轮 `new=0` 时**保留**既有队列 / session / 审核候选，只更新游标——避免开启审核闸门后「apply → 闸门拒绝 → 补批准 → 再 apply」路径把待消费批次清空导致早报永不出。
+8. **v1.2.0 闸门与健壮性加固（P1/P2）**：① `run_daily` 与出报脚本共用 `review_gate.py`，重算 review 文件 SHA-256 并做 `review_id` 双绑定，伪造 / 过期批准一律 fail-closed；② 出报子进程失败时透传退出码，失败绝不打印 `ALL DONE`；③ 下载器改为**黑名单拦截 + 落盘内容探测**，`application/octet-stream` 等二进制 CT 不再误杀；④ 逐字稿 / meta / 早报原子写；⑤ 账本按 `aweme_id` 去重；⑥ `review scan` 先写新 review 再清旧批准；⑦ 任何来源的过短逐字稿（图文笔记除外）都标 `low_confidence`；⑧ `scanned=0` 输出 `captured_xhr` / `last_top_hit` / `risk_control_suspected` 与诊断提示，区分「无新增」和「风控空响应」。
+9. **v1.3.0 批次与队列生命周期（N1/N2/N3）**：① 批准凭据与 review 同时绑定 `_fav_session.json` 的字节哈希（`session_sha256`），新收藏入队改写 session 后旧批准自动作废，杜绝「批准批 A、出报批 B」；旧凭据缺该字段一律 fail-closed 并要求重走闸门。② 队列改为**追加去重**，`new>0` 不再覆盖上一批未消费链接；session 用 `batches` 分段累积，出报按未出报批次合并，`_fav_reported.json` 单独记账（不改动 session 字节，批准凭据不失效）。③ `_fav_consumed.json` 记录已成功提取的链接，`run_daily` 只处理未消费行，失败项留在队列下次重试。
+10. **v1.3.1 退出码语义与健壮性收尾（N4–N10）**：① 出报「无未出报批次」用 rc=4、「逐字稿全缺」用 rc=5 并输出 `status: skipped`，编排器只打印 `ALL DONE (SKIPPED: 原因)`，**绝不冒充早报已生成**；② 提取有失败时默认 fail-closed（rc=2），只有显式 `ALLOW_PARTIAL=1` 才出带占位条目的早报，且早报顶部标注缺失数；③ `--force` 下 `scanned=0` 的诊断改为按 XHR/风控给可操作结论，不再建议重复 `--force`；④ `review_id` 加随机后缀，同秒多次 scan 不重号，凭据加 `schema_version: 2`；⑤ 短链 `--save-raw` 用 URL 哈希做临时文件名，解析出真实 id 后规范化；⑥ `review scan` 账本兜底超 200 条时输出 `truncated=true` 与总数警告；⑦ session JSON 损坏或根节点非对象时输出 JSON 错误 + rc=1，不再抛 traceback。
+11. **v1.4.0 状态文件损坏统一 fail-closed**：所有状态文件（config / 消费账 / 出报账 / session / 游标 / 审核凭据）的读取统一走 `safe_state.py`——**文件不存在 = 正常冷启动（空状态），文件存在但损坏 / 类型错误 = 结构化 JSON 错误 + 非 0 退出码，绝不静默降级**。具体：`config.json` 损坏时闸门强制关闭（rc=3，不会把 `review.required` 当成 false 放行）；消费账损坏时不重提整批（避免 36 条约 28 分钟 ASR 白跑）；出报账损坏时不重出历史批次；同步游标损坏时中止而非全量盲抓；`review.py` 的凭据读取同样收口。修复走显式命令：`python safe_state.py doctor` 体检，`python safe_state.py repair config|consumed|reported|session|state|all` 重建（先备份坏文件；config 重建后 `review.required=true` 保持闸门开启，session 重建为空批次骨架并需重走闸门）。
+12. **v1.4.1 批次语义与内容质量（A1/A5/A6）**：① 出报按**批次自身的 date** 分组，昨天与今天的收藏各落 `_morning/<各自日期>.md`，不再把昨天的条目合并成"今日新增"（`reports` 数组逐组列出结果，顶层 `report` 兼容旧 reader）；② 空文件 / 纯空白逐字稿一律算缺失，`douyin_auto` 在拿不到 transcript 时不再落空 txt、只写 `transcript_status=failed` 的 meta，出报侧对空稿标"待听核"且不再出现"字数：0 的成功条目"；③ `session.batches[].reported=true` 与 `_fav_reported.json` **双轨互认**——出报前先把 session 的已报标记回写账本，之后 pending 同时排除两处已报批次，避免删/坏账本时历史批次重出。
 
 ## 前置条件
 
@@ -55,7 +63,11 @@ video-favorites-morning/
 ├── config.example.json   ← 配置样例
 ├── paths.py              ← 路径与端口集中解析（CDP_PORT / PROFILE_DIR / ffmpeg，跨机器可配）
 ├── cdp_boot.py           ← 通用 Chromium CDP 启动器（单浏览器 · 独立干净 profile）
-├── fetch_favorites.py    ← 收藏夹增量同步器（共用 CDP_PORT）
+├── fetch_favorites.py    ← 收藏夹增量同步器（共用 CDP_PORT；默认 dry-run，--apply 落盘）
+├── ledger.py             ← SQLite 防重账本（内容 SHA-256 / 漂移 / 冲突 / 原子写）
+├── review.py             ← 写 Vault 前的人工闸门（scan / show / approve / promote / migrate）
+├── review_gate.py        ← v1.2.0：闸门唯一判定（hash + review_id 双绑定，编排器/出报共用）
+├── safe_state.py         ← v1.4.0：状态文件统一安全读取 + doctor / repair 修复命令
 ├── run_extract.py        ← 统一提取入口（校验 CDP_PORT → 路由 douyin_auto.py）
 ├── douyin_auto.py        ← 提取器（详情页接口响应；字幕/ASR/图文兜底）
 ├── douyin_fetch.py       ← 底层：下载 / ASR（本地 faster-whisper，离线可用）
@@ -74,7 +86,9 @@ __pycache__ 亦不随包分发。
 （以下为运行时生成，不随发布包分发）
 ├── _out/                 ← <id>.txt 逐字稿 + <id>.meta.json
 ├── _morning/             ← 朴素早报
-└── _fav_queue.txt / _fav_state.json / _fav_session.json ← 同步游标
+├── _fav_queue.txt / _fav_state.json / _fav_session.json ← 同步游标
+├── _fav_ledger.sqlite3   ← 防重账本（v1.1.0；WAL 模式）
+└── _fav_review*.json / _fav_approve.json / _fav_approved.json ← 审核凭据
 ```
 
 ## 配置说明（config.json）
@@ -94,6 +108,7 @@ __pycache__ 亦不随包分发。
 | `output_dir` | 下载/转写产物根目录 | `<技能目录>/_out` |
 | `download.timeout` / `max_retry` | 视频下载超时 / 失败重试次数 | 90 秒 / 3 次 |
 | `filter` 等 | 旧筛选规则（保留兼容，本技能主用收藏同步） | —— |
+| `review.required` | `true` 时同步与出报都必须先走 `review.py scan → approve → promote`；`false` 保持原全自动体验 | `false` |
 
 > **任一 Chromium 内核浏览器装好即用**：`paths.py` 自动探测 exe 与 User Data 并成对返回（例如只装 Edge 时自动用 Edge），无需改 `config.json`。只有「本机一个 Chromium 都没有」或「装在了非标准路径」时才需要手填 `chrome_exe` / `chrome_src`。非 Windows（macOS/Linux）已含 `chromium` / `brave` / `edge` 候选。本技能通过 CDP 连接本机浏览器，无需下载 Playwright 内置 Chromium。Firefox / Safari 等非 Chromium 浏览器不支持 CDP，无法使用。
 > **默认不复制日常 User Data**：`profile_dir` 留空即用平台默认目录，无需填本机路径；同步与提取共用它，因此只需登录一次抖音。
@@ -208,11 +223,12 @@ python run_daily.py > _run_daily.log 2>&1
 
 | 项 | PASS 判据 |
 |---|---|
-| 编排完成 | 末尾 `ALL DONE`（脚本只打印这一句，无 `EXIT=0`） |
+| 编排完成 | 三态：**`ALL DONE`**=早报已生成（全部子进程 rc=0）；**`ALL DONE (SKIPPED: 原因)`**=正常结束但**未生成早报**（rc=4 无新增批次 / rc=5 逐字稿全缺），必须照样报给用户；失败打印 `[abort] ... rc=N` 且**不打印任何 `ALL DONE`** |
 | 同步 | `new=N` 且 N>0；同步失败必须 `[abort]` 中止而非继续出报 |
-| 提取 | `extract done: ok>=1 fail=0`；若全部失败应看到 `[abort] 本批逐字稿全部提取失败` 且**不产早报** |
+| 提取 | `extract done: ok>=1 fail=0`；全部失败应见 `[abort] 本批逐字稿全部提取失败` 且不产早报；**部分失败**（fail>0）默认也中止（rc=2），只有显式 `ALLOW_PARTIAL=1` 才继续，此时早报顶部必带「逐字稿缺失」标注 |
 | 转写两分支 | 带字幕与无字幕两条的 `_out/<id>.txt` **均非空**；日志无「本地 ASR 模型缺失」（出现则补跑 B3） |
 | 同日回归 | **连跑第二次**：`new=0`、队列不被重复消费、`_morning/<日期>.md` 未被覆盖且无空文件；若当日确有新增并重跑，早报另存 `<日期>-2.md`，不覆盖历史 |
+| 账本防重 | `python -c "import ledger; print(ledger.stats())"` 显示 `sync_runs>=1` 且 `new` 条目数等于首跑新增数；二次同步 `new=0`、无重复入队。`python fetch_favorites.py --list-drift` 在无漂移时返回空数组 |
 | 日常浏览器不受影响 | 跑前开一个日常浏览器窗口，跑完**必须还在**；全程不应出现 taskkill / 强关窗口 |
 
 全部 PASS → 告诉用户「环境配置完成」，进入下方「AI 操作指引」第 1 步生成解析式早报。任一 FAIL → 附 `_run_daily.log` 原文与完整堆栈，**不要自行改用户的浏览器、账号或 profile**。
@@ -237,6 +253,37 @@ python run_daily.py
 #   自动完成：确保独立浏览器 → 增量同步新增收藏 → 批量下载转写 → 拼朴素早报
 ```
 
+## v1.1.0 可靠性命令（账本与审核闸门）
+
+### 同步：默认只看差异，确认后才落盘
+```bash
+python fetch_favorites.py                 # dry-run：只输出 new / drift / conflict，不写任何文件
+python fetch_favorites.py --apply         # 真正写队列、session、游标与账本（run_daily.py 内部用这条）
+python fetch_favorites.py --list-drift    # 只读列出历史漂移与冲突
+python fetch_favorites.py --force --apply # 忽略游标全量抓；账本仍防重，不会重复入队
+```
+- 内容哈希 = `SHA256(canonical_json({aweme_id, desc}))`；昵称、互动数、抓取时间**不参与哈希**。
+- 昵称/互动数变化 → `metadata_drift`：默认自动更新账本元数据，**不重新入队**；如需只列不写，加 `--no-auto-update-metadata`。
+- 文案变化 → `content_conflict`：**fail-closed**，不覆盖旧哈希、不重新入队，输出可复制的迁移指引。
+- 所有文件写走临时文件 + `os.replace`；失败 JSON 含 `retry` 字段，可直接复制执行。
+
+### 审核闸门（可选，写 Vault 前）
+```bash
+python review.py scan                                  # 生成 _fav_review.json，输出 REVIEW_SHA256
+python review.py approve --review <sha256> --note "已看过" # 用户显式批准
+python review.py promote                               # 校验 hash 后写 _fav_approved.json
+python review.py status                                # 只读查看 valid_for_vault
+```
+- `approve` 必须显式传入 scan 输出的 hash；`promote` 会重算文件哈希，**review 被改动则批准作废、exit 3、不覆盖凭据**。
+- 要让闸门成为硬约束：在 `config.json` 设 `"review": {"required": true}`，此时 `run_daily.py` 与 `build_morning_report.py` 都会在无有效凭据时中止（exit 3）。
+- AI 写 Vault 前，若 `review.required=true`，须确认 `_fav_approved.json` 的 `review_sha256` 与当前 `_fav_review.json` 一致；不一致就停止并报「批准失效」。
+
+### 冲突迁移（需人工确认）
+```bash
+python review.py migrate --aweme-id <id>                 # 只预演
+python review.py migrate --aweme-id <id> --accept-new    # 显式接受新内容哈希
+```
+
 ## AI 操作指引（全自动闭环）
 
 当用户说「生成本日收藏早报」「把今天收藏的做成早报」「同步抖音收藏」时，AI 按下面四步操作：
@@ -248,10 +295,27 @@ python run_daily.py
 ```bash
 cd "<技能目录>" && python run_daily.py > _run_daily.log 2>&1
 ```
-读取 `_run_daily.log` 末尾确认 `ALL DONE`（脚本只打印这一句，无 `EXIT=0`）。若 `extract done: ok=0 fail=0` 且同步 `new=0`，说明今日无新增收藏，向用户报「今日无新增，早报跳过」并结束。
+读取 `_run_daily.log` 末尾，按**三态**处理（v1.3.1 起）：① 末尾 `ALL DONE` = 早报已生成，可继续写 Vault；② `ALL DONE (SKIPPED: 无新增/无未出报批次)` 或 `(SKIPPED: 本批逐字稿全部缺失)` = 正常结束但**没有早报**，向用户如实报「今日未生成早报」并结束，**不要**假装已出报；③ `[abort] ...` = 失败，绝不写 Vault。若日志显示 `extract done: ok=0 fail=0` 且同步 `new=0`，同样属跳过。若出现 `[abort] 本批 N/M 条提取失败`，默认 fail-closed；确认可接受占位条目后可用 `ALLOW_PARTIAL=1 python run_daily.py`，早报会标注缺失数。`run_daily.py` 内部调用 `fetch_favorites.py --apply`；人工单独调用 `fetch_favorites.py` 时默认 dry-run，不加 `--apply` 不会入队。出现 `[abort] ... rc=3` 说明闸门失配，按提示重跑闸门后再继续。
+
+v1.3.0 的队列不再被新批次覆盖：日志里的 `queue=` 是累计链接数，`consumed=` 是已成功提取数，`extract N` 才是本轮真正处理的条数。失败项不会记入 `_fav_consumed.json`，下次自动重试。
+
+同步 JSON 中还有 `captured_xhr` / `last_top_hit` / `risk_control_suspected` / `diagnostics.hint`（v1.2.0）。当 `scanned=0` 时先读这些字段：游标命中首条 = 正常无新增；`risk_control_suspected=true` = 疑似验证码/风控空响应，需检查 CDP 窗口或 `--force --diagnose` 复核，不要直接判定「今日无新增」。
 
 ### 第 2 步 · 读素材
 读取 `report_template.md` 作为排版基准；读取 `_morning/<今天>.md`（朴素版）与各 `_out/<id>.txt`（逐字稿全文）。
+
+v1.5.0 起可先跑一次打包，把全部素材合成一份喂料，避免逐文件翻读：
+```bash
+python prepare_brief.py --json
+```
+它只读状态文件，生成 `_brief/<日期>-feed.md`（概览表 + 每条逐字稿全文）和 `_brief/<日期>-cards-skeleton.md`（四段解析卡占位骨架），同日重跑顺延编号不覆盖。默认只处理未出报批次；复盘历史用 `--all`，指定条目用 `--ids id1,id2`，逐字稿过长用 `--max-chars 3000` 截断。**AI 读整份 feed.md 后填空骨架即可，不要改结构**；它不调用任何 LLM，也不写 Vault，写 Vault 仍按第 3 步执行。
+
+### 互动量筛选（v1.5.0 · 默认关闭）
+`config.json` 的 `filter.rules` 已接进主链路：设 `enabled=true` 并配 `min_digg/min_comment/min_share` 后，`run_daily.py` 会在提取前按「赞>=min_digg 且 (评>=min_comment 或 转>=min_share)」跳过低互动条目（不写 consumed，阈值放宽后自动复活）。**启用前必须 dry-run 预览**：
+```bash
+python filter_rules.py --dry-run --min-digg 5000 --min-comment 100 --min-share 50
+```
+输出会列出每条被过滤的 ID、赞/评/转与命中原因；`--source queue` 只看队列，`--json` 给结构化结果。同步的 dry-run JSON 也带 `filter_preview` 字段。规则未配置或 `enabled=false` 时行为与旧版完全一致。
 
 ### 第 3 步 · 生成解析式早报（写 Vault）
 仿 `report_template.md` 生成新文件，落到用户的 Obsidian Vault 参考资料区：
@@ -260,6 +324,7 @@ cd "<技能目录>" && python run_daily.py > _run_daily.log 2>&1
 - **链接一律用 markdown 可点格式**：`[🔗 打开原视频](URL)`，保证 Obsidian 里可点直接跳浏览器
 - 若某条已沉淀知识卡（如 WY 编号），加 `[[双链]]`；未沉淀不要编造编号
 - 安全规则：文件名按当天日期；若当天文件已存在，**不要覆盖**，改为追加未详析条目或跳过并说明
+- **闸门规则**：`config.json` 的 `review.required=true` 时，写 Vault 前先跑 `python review.py status`，只有 `valid_for_vault=true` 才写；否则停止并让用户重新 `scan → approve → promote`。`false` 时按原流程直接写。v1.3.0 起凭据绑定 `review_sha256` + `review_id` + **`session_sha256`**（当前 `_fav_session.json` 字节哈希）三者；只要在批准后又同步到新收藏，批准即自动作废，必须重新审核新批次。旧凭据缺 `session_sha256` 会 fail-closed，`review.py scan` 也会拒绝在无 session 时生成审核单。
 
 ### 第 4 步 · 汇报与下一步
 向用户报告：今日新增 N 条、早报路径、有无异常。提示可继续做的深度加工（按需，不预支）：
@@ -274,9 +339,12 @@ cd "<技能目录>" && python run_daily.py > _run_daily.log 2>&1
 3. **无需退出日常浏览器**：独立 `--user-data-dir` 与日常窗口并行不冲突；默认不复制文件，因此不存在独占锁。本技能不会、也不允许 AI 结束浏览器进程。只有显式 `--import-login` 才读取 `chrome_src`，且导入失败只警告、不阻塞。
 4. **CDP 发现接口走代理会 502** → `run_extract.py`/`douyin_auto.py` 用 urllib 直连 `127.0.0.1:<port>/json/version` 拿 `webSocketDebuggerUrl`，并显式用空代理。
 5. **本地 ASR 模型离线可用**：`ensure_model.py` 从 modelscope 拉 `Systran/faster-whisper-base` 到 `model_cache_dir`（默认用户缓存目录），使用国内可达源避免直连超时。提取时强制 `HF_HUB_OFFLINE=1` 且清空代理，**模型缺失不再回退在线下载**（该路径在离线模式下必然失败），改为给出可操作提示并跳过该条。
-6. **视频下载偶发失败**：抖音 CDN 瞬时抖动会导致 httpx 下载失败 → `douyin_fetch.download_video` 内置 **3 次重试 + 退避 + 容错**（过小文件判定为错误页并重试），无需人工干预。
+6. **视频下载偶发失败**：抖音 CDN 瞬时抖动会导致 httpx 下载失败 → `douyin_fetch.download_video` 内置 **3 次重试 + 退避 + 容错**（过小文件判定为错误页并重试），无需人工干预。v1.2.0 起 content-type 采用**黑名单**：只拒 `text/*` / `image/*` / `application/json` / `*+xml` 等确定非媒体类型，`video/*` / `audio/*` / `application/octet-stream` / `binary/octet-stream` 等二进制流全部放行；非严格媒体 CT 落盘后再读文件头探测 HTML/JSON 错误页，避免误杀真实音频/视频。
+10. **desc 兜底不得冒充逐字稿（v1.1.1，v1.2.0 扩展）**：视频存在但无字幕、下载/ASR 也失败时，脚本退回 desc 并标记 `method=desc_fallback`、`degraded=true`（同时写入 `_out/<id>.meta.json` 与 stdout JSON）。AI 出报时遇 `degraded=true` 必须标注「待听核」，不计入完整逐字稿；图文笔记的 `method=text` 是合法底稿，不算降级。v1.2.0 起 `low_confidence` 不再只限 ASR：任何来源（图文 `text` 除外）逐字稿少于 20 字都会标记，出报侧一律按「内容不足（待听核）」处理。
 7. **detached Chrome 跨进程调用会被回收** → 必须在**同一条命令**内启动 Chrome 并跑抓取；`cdp_boot.boot()` 用 `DETACHED_PROCESS` 让 Chrome 脱离启动它的进程组独立存活。
 8. **抖音短链（`v.douyin.com/...`）可直接使用**：`douyin_auto.py` 对 http(s) 开头的链接直接交给已登录浏览器导航，由浏览器完成 302 跳转，再从 `aweme/detail` **接口响应**里取真实 `aweme_id`；**不要**从落地页 HTML 正则抓 id（会抓到推荐流里的其它视频，制造「每次不同」假象）。裸 `/video/<id>`、`/note/<id>` 与纯数字 id 才走 `resolve_video_id()`。
+
+9. **账本优先于游标**：`last_top_id` 未命中（换号/删收藏）时会保守取全部候选，此时靠账本避免重复入队；文案变更属内容冲突，必须 `review.py migrate --accept-new` 人工确认，**禁止**静默覆盖哈希。`--force` 只忽略游标，不绕过账本。
 
 ## 注意事项
 
@@ -287,7 +355,7 @@ cd "<技能目录>" && python run_daily.py > _run_daily.log 2>&1
 
 ## 技术原理
 
-1. **收藏同步**：CDP 连接独立浏览器 → 导航收藏专属页（`showTab=favorite_collection`，**不是** `showTab=favorite` 点赞页）→ 读取收藏列表接口响应 → 按 `last_top_id` 游标增量取新增。
+1. **收藏同步**：CDP 连接独立浏览器 → 导航收藏专属页（`showTab=favorite_collection`，**不是** `showTab=favorite` 点赞页）→ 读取收藏列表接口响应 → 按 `last_top_id` 游标缩小抓取范围 → **再由 SQLite 账本按内容 SHA-256 裁决最终新增**（游标只是加速器，不是唯一依据）。
 2. **视频信息**：提取时读取详情页接口响应，解析 SSR 数据（`RENDER_DATA`）拿作者/互动/字幕轨。
 3. **下载 + 转写**：API 字幕优先 → 无字幕则 httpx 下载视频（3 次重试）→ FFmpeg 抽音频 → faster-whisper 本地推理。
 4. **早报重排**：AI 读逐字稿按 `report_template.md` 重排为解析式结构化早报，写入 Vault。
